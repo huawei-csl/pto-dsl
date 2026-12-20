@@ -20,6 +20,10 @@ def _resolve_sync_op(sync_op):
 
 
 def _resolve_event_id(event_id):
+    if isinstance(event_id, bool):
+        raise TypeError(
+            "event_id must be an int in range [0, 7] or an event attribute, not bool."
+        )
     if isinstance(event_id, int):
         if event_id < 0 or event_id > 7:
             raise ValueError(f"event_id must be in range [0, 7], got {event_id}.")
@@ -27,44 +31,32 @@ def _resolve_event_id(event_id):
     return event_id
 
 
+def _iter_event_ids(event_id):
+    if isinstance(event_id, Sequence) and not isinstance(event_id, (str, bytes)):
+        return [_resolve_event_id(eid) for eid in event_id]
+    return [_resolve_event_id(event_id)]
+
+
 def record_event(record_op, wait_op, event_id: int | Sequence[int] = 0):
-    if not isinstance(event_id, int):
-        for eid in event_id:
-            _pto.record_event(
-                _resolve_sync_op(record_op),
-                _resolve_sync_op(wait_op),
-                _resolve_event_id(eid),
-            )
-    else:
-        _pto.record_event(
-            _resolve_sync_op(record_op),
-            _resolve_sync_op(wait_op),
-            _resolve_event_id(event_id),
-        )
+    record = _resolve_sync_op(record_op)
+    wait = _resolve_sync_op(wait_op)
+    for event in _iter_event_ids(event_id):
+        _pto.record_event(record, wait, event)
 
 
 def wait_event(record_op, wait_op, event_id: int | Sequence[int] = 0):
-    if not isinstance(event_id, int):
-        for eid in event_id:
-            _pto.wait_event(
-                _resolve_sync_op(record_op),
-                _resolve_sync_op(wait_op),
-                _resolve_event_id(eid),
-            )
-    else:
-        _pto.wait_event(
-            _resolve_sync_op(record_op),
-            _resolve_sync_op(wait_op),
-            _resolve_event_id(event_id),
-        )
+    record = _resolve_sync_op(record_op)
+    wait = _resolve_sync_op(wait_op)
+    for event in _iter_event_ids(event_id):
+        _pto.wait_event(record, wait, event)
 
 
 def record_wait_pair(record_op, wait_op, event_id: int | Sequence[int] = 0):
     record = _resolve_sync_op(record_op)
     wait = _resolve_sync_op(wait_op)
-    event = _resolve_event_id(event_id)
-    _pto.record_event(record, wait, event)
-    _pto.wait_event(record, wait, event)
+    for event in _iter_event_ids(event_id):
+        _pto.record_event(record, wait, event)
+        _pto.wait_event(record, wait, event)
 
 
 def barrier(sync_op):
