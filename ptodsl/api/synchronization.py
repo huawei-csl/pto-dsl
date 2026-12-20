@@ -2,8 +2,11 @@ from typing import Sequence
 
 from mlir.dialects import pto as _pto
 
+from .type_def import _materialize
+
 
 def _resolve_sync_op(sync_op):
+    sync_op = _materialize(sync_op)
     if isinstance(sync_op, str):
         normalized = sync_op.strip().upper()
         try:

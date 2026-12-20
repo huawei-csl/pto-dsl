@@ -10,6 +10,12 @@ def _unwrap(value):
     return value
 
 
+def _materialize_type(type_obj):
+    from .type_def import _materialize
+
+    return _materialize(type_obj)
+
+
 @apply_loc
 class Value:
     # TODO: generalize to more comprehensive wrappers like
@@ -113,11 +119,14 @@ def __getattr__(name):
 def const(value, type=None):
     if type is None:
         type = IndexType.get()
+    else:
+        type = _materialize_type(type)
     return Value(arith.ConstantOp(type, value).result)
 
 
 @with_loc
 def index_cast(value, index_type=IndexType):
+    index_type = _materialize_type(index_type)
     if hasattr(index_type, "get"):
         dst = index_type.get()
     else:
@@ -179,7 +188,7 @@ def truncf(value, target_type):
     Returns a raw MLIR value suitable for use as a tile scalar operand
     (e.g. with tile.muls / tile.adds).
     """
-    return arith.TruncFOp(target_type, _unwrap(value)).result
+    return arith.TruncFOp(_materialize_type(target_type), _unwrap(value)).result
 
 
 __all__ = [

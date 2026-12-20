@@ -59,6 +59,14 @@ def _make_scalar_dtype(name):
     return getattr(scalar, name)
 
 
+def _make_ffts_type():
+    return MemRefType.get([256], IntegerType.get_unsigned(64))
+
+
+def _make_pipe_attr(name):
+    return _pto.PipeAttr.get(getattr(_pto.PIPE, name))
+
+
 def __getattr__(name):
     # MLIR type factories require an active context, so keep dtype aliases lazy
     # and resolve them only when user code accesses them inside PTO/MLIR setup.
@@ -67,10 +75,16 @@ def __getattr__(name):
             return getattr(scalar, name)
         return _LazyType(_make_scalar_dtype, (name,), {})
     if name == "ffts_type":
-        return MemRefType.get([256], IntegerType.get_unsigned(64))
+        if _has_context():
+            return _make_ffts_type()
+        return _LazyType(_make_ffts_type, (), {})
 
     if name.startswith("PIPE_"):
-        return _pto.PipeAttr.get(getattr(_pto.PIPE, name))
+        if not hasattr(_pto.PIPE, name):
+            raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+        if _has_context():
+            return _make_pipe_attr(name)
+        return _LazyType(_make_pipe_attr, (name,), {})
 
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
 
@@ -122,22 +136,15 @@ class TileBufConfig:
         self._slayout = slayout
         self._s_fractal_size = s_fractal_size
         self._pad = pad
-        # Build MLIR attrs eagerly only if a context is already active.
-        if _has_context():
-            self._build_attrs()
-
-    def _build_attrs(self):
-        self._bl = _pto.BLayoutAttr.get(getattr(_pto.BLayout, self._blayout))
-        self._sl = _pto.SLayoutAttr.get(getattr(_pto.SLayout, self._slayout))
-        self._pd = _pto.PadValueAttr.get(getattr(_pto.PadValue, self._pad))
 
     @property
     def attr(self):
-        if not hasattr(self, "_bl"):
-            self._build_attrs()
-        return _pto.TileBufConfigAttr.get(
-            self._bl, self._sl, self._s_fractal_size, self._pd
-        )
+        # Always construct attributes in the active MLIR Context so a config
+        # object can be safely reused across multiple Context instances.
+        bl = _pto.BLayoutAttr.get(getattr(_pto.BLayout, self._blayout))
+        sl = _pto.SLayoutAttr.get(getattr(_pto.SLayout, self._slayout))
+        pd = _pto.PadValueAttr.get(getattr(_pto.PadValue, self._pad))
+        return _pto.TileBufConfigAttr.get(bl, sl, self._s_fractal_size, pd)
 
 
 def _default_tile_config(memory_space, shape):

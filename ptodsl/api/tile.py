@@ -3,6 +3,7 @@ from mlir.dialects import pto as _pto
 from mlir.ir import BoolAttr, IntegerType
 
 from .scalar import _unwrap
+from .type_def import _materialize
 
 
 def mov(source, dest):
@@ -228,7 +229,7 @@ def reshape(dst_type, src):
     src:      the source tile value.
     Returns:  a new tile SSA value with the reinterpreted type.
     """
-    return _pto.TReshapeOp(dst_type, src).result
+    return _pto.TReshapeOp(_materialize(dst_type), src).result
 
 
 def subview(source, offsets, sizes):
@@ -284,7 +285,7 @@ def getval(src, offset, dtype=None):
     if dtype is None:
         # TODO extract dtype from the src tile
         raise ValueError("getval requires an explicit dtype argument.")
-    return _pto.tgetval(dtype, src, _unwrap(offset))
+    return _pto.tgetval(_materialize(dtype), src, _unwrap(offset))
 
 
 def setval(dst, offset, val):
