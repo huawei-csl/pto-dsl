@@ -202,8 +202,7 @@ def fast_hadamard_manualsync(
                             tb_row, [c0, n_half], [1, HALF_ELEMENTS_PER_TILE]
                         )
 
-                        pto.wait_event("VEC", "LOAD", event_id=event_id)
-                        pto.wait_event("STORE_VEC", "VEC", event_id=event_id)
+                        pto.wait_event("STORE_VEC", "LOAD", event_id=event_id)
                         pto.load(sv_row, tb_row)
                         pto.record_wait_pair("LOAD", "VEC", event_id=event_id)
 
@@ -217,12 +216,10 @@ def fast_hadamard_manualsync(
 
                         pto.record_wait_pair("VEC", "STORE_VEC", event_id=event_id)
                         pto.store(tb_row, sv_row)
-                        pto.record_event("STORE_VEC", "VEC", event_id=event_id)
-                        pto.record_event("VEC", "LOAD", event_id=event_id)
+                        pto.record_event("STORE_VEC", "LOAD", event_id=event_id)
 
                 for event_id in (0, 1):
-                    pto.record_event("VEC", "LOAD", event_id=event_id)
-                    pto.record_event("STORE_VEC", "VEC", event_id=event_id)
+                    pto.record_event("STORE_VEC", "LOAD", event_id=event_id)
 
                 for chunk_i in pto.range(c0, num_chunks, c1):
                     sample_done = chunk_i * samples_per_load
@@ -245,8 +242,7 @@ def fast_hadamard_manualsync(
                             )
 
                 for event_id in (0, 1):
-                    pto.wait_event("VEC", "LOAD", event_id=event_id)
-                    pto.wait_event("STORE_VEC", "VEC", event_id=event_id)
+                    pto.wait_event("STORE_VEC", "LOAD", event_id=event_id)
 
 
 if __name__ == "__main__":

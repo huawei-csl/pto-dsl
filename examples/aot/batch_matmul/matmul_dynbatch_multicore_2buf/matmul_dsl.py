@@ -1,5 +1,3 @@
-from mlir.ir import IntegerType
-
 from ptodsl import pto, tile, to_ir_module
 from ptodsl import scalar as s
 
@@ -9,7 +7,7 @@ def build(M=128, K=128, N=128):
     dtype_acc_tile = pto.float32
     ptr_type = pto.PtrType(dtype)
     i32 = pto.int32
-    i1 = IntegerType.get_signless(1)
+    i1 = pto.bool
 
     tensor_type = pto.TensorType(rank=2, dtype=dtype)
     tensor_type3d = pto.TensorType(rank=3, dtype=dtype)
@@ -90,89 +88,94 @@ def build(M=128, K=128, N=128):
             cTiles = [pto.alloc_tile(tile_buf_cTile) for _ in range(NUM_BUFFERS)]
             bTile = pto.alloc_tile(tile_buf_bTile)
 
-            # Put B in L0B
-            svB = pto.slice_view(source=tvB, offsets=[c0, c0], sizes=[cK, cN])
-            pto.load(svB, bMatTile)
-            pto.record_wait_pair("LOAD", "MOV_M2L", event_id=0)
-            tile.mov(bMatTile, bTile)
-            # TODO: wait here so we can use full l1 memory later for A.
+            with pto.if_context(b_start < b_end):
+                # Put B in L0B
+                svB = pto.slice_view(source=tvB, offsets=[c0, c0], sizes=[cK, cN])
+                pto.load(svB, bMatTile)
+                pto.record_wait_pair("LOAD", "MOV_M2L", event_id=0)
+                tile.mov(bMatTile, bTile)
+                # TODO: wait here so we can use full l1 memory later for A.
 
-            # load in the first tile from GM->L1
-            svA = pto.slice_view(
-                source=tvA, offsets=[b_start, c0, c0], sizes=[c1, cM, cK]
-            )
-            curr = c1 - (b_start % c2)
-            pto.cond(
-                curr == c1,
-                lambda: pto.load(svA, aMatTiles[0]),
-                lambda: pto.load(svA, aMatTiles[1]),
-            )
-            record_event("LOAD", "MOV_M2L", event_id=curr)
-
-            # TODO: fix wait events if batch size is 1/2
-            # signal to LOAD that L1 can be overwritten
-            pto.record_event("MOV_M2L", "LOAD", event_id=[0, 1])
-            # signal to MOV that L0 can be overwritten
-            pto.record_event("MATMUL", "MOV_M2L", event_id=[0, 1])
-            # signal to MATMUL that it can overwrite L0C
-            pto.record_event("STORE_ACC", "MATMUL", event_id=[0, 1])
-
-            for b_idx in pto.range(b_start, b_end, c1):
-                curr = b_idx % c2
+                # load in the first tile from GM->L1
                 svA = pto.slice_view(
-                    source=tvA,
-                    offsets=[b_idx + c1, c0, c0],
-                    sizes=[c1, cM, cK],
+                    source=tvA, offsets=[b_start, c0, c0], sizes=[c1, cM, cK]
                 )
-                svC = pto.slice_view(
-                    source=tvC, offsets=[b_idx, c0, c0], sizes=[c1, cM, cN]
+                p0 = b_start % c2
+                p1 = c1 - p0
+                pto.cond(
+                    p1 == c1,
+                    lambda: pto.load(svA, aMatTiles[0]),
+                    lambda: pto.load(svA, aMatTiles[1]),
                 )
+                record_event("LOAD", "MOV_M2L", event_id=p1)
 
-                ########## Load tile A for iteration i+1 from GM -> L1
-                wait_event("MOV_M2L", "LOAD", event_id=curr)
-                with pto.if_context(b_idx + c1 < b_end):
-                    pto.cond(
-                        curr == c1,
-                        lambda: pto.load(svA, aMatTiles[0]),
-                        lambda: pto.load(svA, aMatTiles[1]),
+                # Only the other L1 buffer is free for iteration b_start's prefetch.
+                with pto.if_context(b_start + c1 < b_end):
+                    record_event("MOV_M2L", "LOAD", event_id=p0)
+                # signal to MOV that L0 can be overwritten
+                record_event("MATMUL", "MOV_M2L", event_id=p0)
+                # signal to MATMUL that it can overwrite L0C
+                record_event("STORE_ACC", "MATMUL", event_id=p0)
+                with pto.if_context(b_start + c1 < b_end):
+                    record_event("MATMUL", "MOV_M2L", event_id=p1)
+                    record_event("STORE_ACC", "MATMUL", event_id=p1)
+
+                for b_idx in pto.range(b_start, b_end, c1):
+                    curr = b_idx % c2
+                    svC = pto.slice_view(
+                        source=tvC, offsets=[b_idx, c0, c0], sizes=[c1, cM, cN]
                     )
-                    record_event("LOAD", "MOV_M2L", event_id=curr)
 
-                ########## Move A1 and A2 into L0A
-                wait_event("LOAD", "MOV_M2L", event_id=c1 - curr)
-                wait_event("MATMUL", "MOV_M2L", event_id=curr)
-                pto.cond(
-                    curr == c0,
-                    lambda: tile.mov(aMatTiles[0], aTiles[0]),
-                    lambda: tile.mov(aMatTiles[1], aTiles[1]),
-                )
-                with pto.if_context(b_idx + c2 < b_end):
-                    record_event("MOV_M2L", "LOAD", event_id=curr)
-                record_event("MOV_M2L", "MATMUL", event_id=curr)
+                    ########## Load tile A for iteration i+1 from GM -> L1
+                    with pto.if_context(b_idx + c1 < b_end):
+                        svA = pto.slice_view(
+                            source=tvA,
+                            offsets=[b_idx + c1, c0, c0],
+                            sizes=[c1, cM, cK],
+                        )
+                        wait_event("MOV_M2L", "LOAD", event_id=curr)
+                        pto.cond(
+                            curr == c1,
+                            lambda: pto.load(svA, aMatTiles[0]),
+                            lambda: pto.load(svA, aMatTiles[1]),
+                        )
+                        record_event("LOAD", "MOV_M2L", event_id=curr)
 
-                ########## Perform matmul
-                wait_event("MOV_M2L", "MATMUL", event_id=curr)
-                wait_event("STORE_ACC", "MATMUL", event_id=curr)
-                pto.cond(
-                    curr == c0,
-                    lambda: tile.matmul(aTiles[0], bTile, cTiles[0]),
-                    lambda: tile.matmul(aTiles[1], bTile, cTiles[1]),
-                )
-                record_event("MATMUL", "STORE_ACC", event_id=curr)
-                with pto.if_context(b_idx + c2 < b_end):
-                    record_event("MATMUL", "MOV_M2L", event_id=curr)
+                    ########## Move A1 and A2 into L0A
+                    wait_event("LOAD", "MOV_M2L", event_id=c1 - curr)
+                    wait_event("MATMUL", "MOV_M2L", event_id=curr)
+                    pto.cond(
+                        curr == c0,
+                        lambda: tile.mov(aMatTiles[0], aTiles[0]),
+                        lambda: tile.mov(aMatTiles[1], aTiles[1]),
+                    )
+                    with pto.if_context(b_idx + c2 < b_end):
+                        record_event("MOV_M2L", "LOAD", event_id=c1 - curr)
+                    record_event("MOV_M2L", "MATMUL", event_id=curr)
 
-                ######### Store
-                wait_event("MATMUL", "STORE_ACC", event_id=curr)
-                pto.cond(
-                    curr == c0,
-                    lambda: pto.store(cTiles[0], svC),
-                    lambda: pto.store(cTiles[1], svC),
-                )
-                with pto.if_context(b_idx + c2 < b_end):
-                    record_event("STORE_ACC", "MATMUL", event_id=curr)
+                    ########## Perform matmul
+                    wait_event("MOV_M2L", "MATMUL", event_id=curr)
+                    wait_event("STORE_ACC", "MATMUL", event_id=curr)
+                    pto.cond(
+                        curr == c0,
+                        lambda: tile.matmul(aTiles[0], bTile, cTiles[0]),
+                        lambda: tile.matmul(aTiles[1], bTile, cTiles[1]),
+                    )
+                    record_event("MATMUL", "STORE_ACC", event_id=curr)
+                    with pto.if_context(b_idx + c2 < b_end):
+                        record_event("MATMUL", "MOV_M2L", event_id=curr)
 
-                pto.barrier("LOAD")
+                    ######### Store
+                    wait_event("MATMUL", "STORE_ACC", event_id=curr)
+                    pto.cond(
+                        curr == c0,
+                        lambda: pto.store(cTiles[0], svC),
+                        lambda: pto.store(cTiles[1], svC),
+                    )
+                    with pto.if_context(b_idx + c2 < b_end):
+                        record_event("STORE_ACC", "MATMUL", event_id=curr)
+
+                    pto.barrier("LOAD")
 
     return RunTMATMULSplitK
 
