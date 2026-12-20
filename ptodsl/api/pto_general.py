@@ -65,12 +65,12 @@ def set_ffts(ffts):
 
 @with_loc
 def sync_set(pipe, event_id, ffts_mode=2):
-    return _pto.sync_set(pipe, event_id, ffts_mode)
+    return _pto.sync_set(_materialize(pipe), event_id, ffts_mode)
 
 
 @with_loc
 def sync_wait(pipe, event_id):
-    return _pto.sync_wait(pipe, event_id)
+    return _pto.sync_wait(_materialize(pipe), event_id)
 
 
 @with_loc
@@ -164,7 +164,7 @@ def declare_tile(tile_type):
 
 
 def declare_global(tensor_type):
-    return _pto.DeclareGlobalOp(tensor_type).result
+    return _pto.DeclareGlobalOp(_materialize(tensor_type)).result
 
 
 # %c2v_local = pto.reserve_buffer {
@@ -313,6 +313,7 @@ def tpop(tile_type, pipe_handle, split, *, addr=None):
     pre-allocated tile. This wrapper allocates a fresh tile of ``tile_type``,
     pops into it, and returns the tile value.
     """
+    tile_type = _materialize(tile_type)
     kwargs = {}
     if addr is not None:
         kwargs["addr"] = _unwrap(addr)
@@ -344,12 +345,12 @@ def tpush_to_aic(tile, split, *, id=None):
 # %recv_tile = pto.tpop_from_aic {split = 0} -> !pto.tile_buf<loc=vec, ... fractal=512, pad=0>
 @with_loc
 def tpop_from_aic(tile_type, split, *, id=None):
-    return _pto.TPopFromAicOp(tile_type, split, id=id).result
+    return _pto.TPopFromAicOp(_materialize(tile_type), split, id=id).result
 
 
 @with_loc
 def tpop_from_aiv(tile_type, split, *, id=None):
-    return _pto.TPopFromAivOp(tile_type, split, id=id).result
+    return _pto.TPopFromAivOp(_materialize(tile_type), split, id=id).result
 
 
 # pto.tfree_from_aic {split = 0}
@@ -366,7 +367,7 @@ def tfree_from_aiv(split, *, id=None):
 @with_loc
 def load_scalar(result_type, ptr, offset):
     """Load a single scalar element from global memory at ptr[offset]."""
-    return _pto.load_scalar(result_type, _unwrap(ptr), _unwrap(offset))
+    return _pto.load_scalar(_materialize(result_type), _unwrap(ptr), _unwrap(offset))
 
 
 @with_loc
