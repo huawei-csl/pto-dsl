@@ -10,6 +10,36 @@ def _unwrap(value):
     return value
 
 
+def _is_float_type(ty):
+    if ty is None:
+        return False
+    for mlir_float_cls in (F32Type, F16Type):
+        if hasattr(mlir_float_cls, "isinstance"):
+            try:
+                if mlir_float_cls.isinstance(ty):
+                    return True
+            except TypeError:
+                pass
+    ty_str = str(ty).strip().lower()
+    return ty_str in ("f16", "bf16", "f32", "f64") or (
+        ty_str.startswith("f8") or ty_str.startswith("f4")
+    )
+
+
+def _is_float_operands(lhs, rhs):
+    return _is_float_type(getattr(lhs, "type", None)) or _is_float_type(
+        getattr(rhs, "type", None)
+    )
+
+
+def _cmp_values(lhs, rhs, int_pred, float_pred):
+    lhs_raw = _unwrap(lhs)
+    rhs_raw = _unwrap(rhs)
+    if _is_float_operands(lhs_raw, rhs_raw):
+        return Value(arith.CmpFOp(float_pred, lhs_raw, rhs_raw).result)
+    return Value(arith.CmpIOp(int_pred, lhs_raw, rhs_raw).result)
+
+
 @apply_loc
 class Value:
     # TODO: generalize to more comprehensive wrappers like
@@ -18,28 +48,50 @@ class Value:
         self.raw = raw
 
     def __mul__(self, other):
-        return Value(arith.MulIOp(_unwrap(self), _unwrap(other)).result)
+        lhs, rhs = _unwrap(self), _unwrap(other)
+        op = arith.MulFOp if _is_float_operands(lhs, rhs) else arith.MulIOp
+        return Value(op(lhs, rhs).result)
 
     def __rmul__(self, other):
-        return Value(arith.MulIOp(_unwrap(other), _unwrap(self)).result)
+        lhs, rhs = _unwrap(other), _unwrap(self)
+        op = arith.MulFOp if _is_float_operands(lhs, rhs) else arith.MulIOp
+        return Value(op(lhs, rhs).result)
 
     def __add__(self, other):
-        return Value(arith.AddIOp(_unwrap(self), _unwrap(other)).result)
+        lhs, rhs = _unwrap(self), _unwrap(other)
+        op = arith.AddFOp if _is_float_operands(lhs, rhs) else arith.AddIOp
+        return Value(op(lhs, rhs).result)
 
     def __radd__(self, other):
-        return Value(arith.AddIOp(_unwrap(other), _unwrap(self)).result)
+        lhs, rhs = _unwrap(other), _unwrap(self)
+        op = arith.AddFOp if _is_float_operands(lhs, rhs) else arith.AddIOp
+        return Value(op(lhs, rhs).result)
 
     def __sub__(self, other):
-        return Value(arith.SubIOp(_unwrap(self), _unwrap(other)).result)
+        lhs, rhs = _unwrap(self), _unwrap(other)
+        op = arith.SubFOp if _is_float_operands(lhs, rhs) else arith.SubIOp
+        return Value(op(lhs, rhs).result)
 
     def __rsub__(self, other):
-        return Value(arith.SubIOp(_unwrap(other), _unwrap(self)).result)
+        lhs, rhs = _unwrap(other), _unwrap(self)
+        op = arith.SubFOp if _is_float_operands(lhs, rhs) else arith.SubIOp
+        return Value(op(lhs, rhs).result)
 
     def __floordiv__(self, other):
-        return Value(arith.DivSIOp(_unwrap(self), _unwrap(other)).result)
+        lhs, rhs = _unwrap(self), _unwrap(other)
+        if _is_float_operands(lhs, rhs):
+            raise TypeError(
+                "Floor division (//) is not supported for floating-point scalars; use / instead."
+            )
+        return Value(arith.DivSIOp(lhs, rhs).result)
 
     def __rfloordiv__(self, other):
-        return Value(arith.DivSIOp(_unwrap(other), _unwrap(self)).result)
+        lhs, rhs = _unwrap(other), _unwrap(self)
+        if _is_float_operands(lhs, rhs):
+            raise TypeError(
+                "Floor division (//) is not supported for floating-point scalars; use / instead."
+            )
+        return Value(arith.DivSIOp(lhs, rhs).result)
 
     def __truediv__(self, other):
         return Value(arith.DivFOp(_unwrap(self), _unwrap(other)).result)
@@ -48,32 +100,38 @@ class Value:
         return Value(arith.DivFOp(_unwrap(other), _unwrap(self)).result)
 
     def __mod__(self, other):
-        return Value(arith.RemSIOp(_unwrap(self), _unwrap(other)).result)
+        lhs, rhs = _unwrap(self), _unwrap(other)
+        op = arith.RemFOp if _is_float_operands(lhs, rhs) else arith.RemSIOp
+        return Value(op(lhs, rhs).result)
 
     def __rmod__(self, other):
-        return Value(arith.RemSIOp(_unwrap(other), _unwrap(self)).result)
+        lhs, rhs = _unwrap(other), _unwrap(self)
+        op = arith.RemFOp if _is_float_operands(lhs, rhs) else arith.RemSIOp
+        return Value(op(lhs, rhs).result)
 
     @staticmethod
-    def _cmp(lhs, rhs, predicate):
+    def _cmp(lhs, rhs, predicate, float_predicate=None):
+        if float_predicate is not None:
+            return _cmp_values(lhs, rhs, predicate, float_predicate)
         return Value(arith.CmpIOp(predicate, _unwrap(lhs), _unwrap(rhs)).result)
 
     def __lt__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.slt)
+        return Value._cmp(self, other, arith.CmpIPredicate.slt, arith.CmpFPredicate.OLT)
 
     def __gt__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.sgt)
+        return Value._cmp(self, other, arith.CmpIPredicate.sgt, arith.CmpFPredicate.OGT)
 
     def __le__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.sle)
+        return Value._cmp(self, other, arith.CmpIPredicate.sle, arith.CmpFPredicate.OLE)
 
     def __ge__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.sge)
+        return Value._cmp(self, other, arith.CmpIPredicate.sge, arith.CmpFPredicate.OGE)
 
     def __eq__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.eq)
+        return Value._cmp(self, other, arith.CmpIPredicate.eq, arith.CmpFPredicate.OEQ)
 
     def __ne__(self, other):
-        return Value._cmp(self, other, arith.CmpIPredicate.ne)
+        return Value._cmp(self, other, arith.CmpIPredicate.ne, arith.CmpFPredicate.UNE)
 
     def __getattr__(self, item):
         return getattr(self.raw, item)
@@ -102,8 +160,6 @@ def __getattr__(name):
         return IntegerType.get_signless(8)
     if name == "uint32":
         return IntegerType.get_unsigned(32)
-    if name == "int8":
-        return IntegerType.get_signed(8)
     if name == "uint8":
         return IntegerType.get_unsigned(8)
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
@@ -147,22 +203,22 @@ def min_u(a, b):
 
 @with_loc
 def eq(a, b):
-    return Value(arith.CmpIOp(arith.CmpIPredicate.eq, _unwrap(a), _unwrap(b)).result)
+    return _cmp_values(a, b, arith.CmpIPredicate.eq, arith.CmpFPredicate.OEQ)
 
 
 @with_loc
 def lt(a, b):
-    return Value(arith.CmpIOp(arith.CmpIPredicate.slt, _unwrap(a), _unwrap(b)).result)
+    return _cmp_values(a, b, arith.CmpIPredicate.slt, arith.CmpFPredicate.OLT)
 
 
 @with_loc
 def gt(a, b):
-    return Value(arith.CmpIOp(arith.CmpIPredicate.sgt, _unwrap(a), _unwrap(b)).result)
+    return _cmp_values(a, b, arith.CmpIPredicate.sgt, arith.CmpFPredicate.OGT)
 
 
 @with_loc
 def ge(a, b):
-    return Value(arith.CmpIOp(arith.CmpIPredicate.sge, _unwrap(a), _unwrap(b)).result)
+    return _cmp_values(a, b, arith.CmpIPredicate.sge, arith.CmpFPredicate.OGE)
 
 
 @with_loc
