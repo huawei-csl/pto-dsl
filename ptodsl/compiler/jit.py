@@ -35,7 +35,7 @@ def _ptr_elem_cpp_type(type_obj):
     if "f32" in type_repr:
         return "float"
     if "bf16" in type_repr:
-        return "__bf16"
+        return "bfloat16_t"
     if "f16" in type_repr:
         return "__fp16"
     if "ui8" in type_repr or "u8" in type_repr:
@@ -75,7 +75,7 @@ def _scalar_cpp_type(type_obj):
 def _scalar_launch_arg(param_name, type_obj):
     type_repr = _type_repr(type_obj)
     if "bf16" in type_repr:
-        return f"static_cast<__bf16>({param_name})"
+        return f"static_cast<bfloat16_t>({param_name})"
     if "f16" in type_repr:
         return f"static_cast<__fp16>({param_name})"
     return param_name

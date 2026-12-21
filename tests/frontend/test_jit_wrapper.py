@@ -504,7 +504,7 @@ class TestJitWrapperBuildAndAbi(unittest.TestCase):
 
     def test_bf16_pointer_not_shadowed_by_f16(self):
         self.assertEqual(
-            jit_mod._ptr_elem_cpp_type(_FakeTypeStr("!pto.ptr<bf16>")), "__bf16"
+            jit_mod._ptr_elem_cpp_type(_FakeTypeStr("!pto.ptr<bf16>")), "bfloat16_t"
         )
         self.assertEqual(
             jit_mod._ptr_elem_cpp_type(_FakeTypeStr("!pto.ptr<f16>")), "__fp16"
@@ -523,7 +523,8 @@ class TestJitWrapperBuildAndAbi(unittest.TestCase):
         ]
         caller_cpp = wrapper._generate_caller_cpp("kernel.cpp")
         self.assertIn(
-            "mixed_half_kernel<<<blockDim, nullptr, stream>>>((__bf16 *)a, (__fp16 *)b);",
+            "mixed_half_kernel<<<blockDim, nullptr, stream>>>("
+            "(bfloat16_t *)a, (__fp16 *)b);",
             caller_cpp,
         )
 
@@ -550,7 +551,7 @@ class TestJitWrapperBuildAndAbi(unittest.TestCase):
         )
         self.assertIn(
             "scale_kernel<<<blockDim, nullptr, stream>>>((__fp16 *)x, "
-            "static_cast<__fp16>(alpha), static_cast<__bf16>(beta));",
+            "static_cast<__fp16>(alpha), static_cast<bfloat16_t>(beta));",
             caller_cpp,
         )
 
