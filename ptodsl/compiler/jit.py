@@ -6,10 +6,20 @@ import subprocess
 from functools import update_wrapper, wraps
 
 from mlir.dialects import pto as _pto
-from mlir.ir import Context, Location
+from mlir.ir import Context, IntegerType, Location, MemRefType
 
+from ..api.type_def import _LazyType
 from ..utils.npu_info import get_num_cube_cores
-from .ir import _materialize_lazy_globals, _resolve_arg_types, to_ir_module
+from .ir import (
+    _materialize_lazy_globals,
+    _resolve_arg_types,
+    get_last_entry_meta,
+    to_ir_module,
+)
+
+
+def _make_ffts_type():
+    return MemRefType.get([256], IntegerType.get_unsigned(64))
 
 
 def _type_repr(type_obj):
@@ -24,10 +34,10 @@ def _ptr_elem_cpp_type(type_obj):
     type_repr = _type_repr(type_obj)
     if "f32" in type_repr:
         return "float"
+    if "bf16" in type_repr:
+        return "bfloat16_t"
     if "f16" in type_repr:
         return "__fp16"
-    if "bf16" in type_repr:
-        return "__bf16"
     if "ui8" in type_repr or "u8" in type_repr:
         return "uint8_t"
     if "ui16" in type_repr or "u16" in type_repr:
@@ -57,11 +67,18 @@ def _scalar_cpp_type(type_obj):
         return "int32_t"
     if "i64" in type_repr or "index" in type_repr:
         return "int64_t"
-    if "f32" in type_repr:
+    if "f32" in type_repr or "bf16" in type_repr or "f16" in type_repr:
         return "float"
-    if "f16" in type_repr:
-        return "__fp16"
     return "int32_t"
+
+
+def _scalar_launch_arg(param_name, type_obj):
+    type_repr = _type_repr(type_obj)
+    if "bf16" in type_repr:
+        return f"static_cast<bfloat16_t>({param_name})"
+    if "f16" in type_repr:
+        return f"static_cast<__fp16>({param_name})"
+    return param_name
 
 
 def _scalar_ctype(type_obj):
@@ -70,10 +87,8 @@ def _scalar_ctype(type_obj):
         return ctypes.c_uint64
     if "i64" in type_repr or "index" in type_repr:
         return ctypes.c_int64
-    if "f32" in type_repr:
+    if "f32" in type_repr or "bf16" in type_repr or "f16" in type_repr:
         return ctypes.c_float
-    if "f16" in type_repr:
-        return ctypes.c_uint16
     if "ui32" in type_repr or "u32" in type_repr:
         return ctypes.c_uint32
     return ctypes.c_int32
@@ -135,11 +150,17 @@ class JitWrapper:
                 return original_fn(*args[:-1], **kwargs)
 
             new_params = list(self._sig.parameters.values())
+            ffts_default = (
+                None
+                if any(p.default is not inspect.Parameter.empty for p in new_params)
+                else inspect.Parameter.empty
+            )
             new_params.append(
                 inspect.Parameter(
                     self._init_ffts,
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    annotation="ffts_type",
+                    default=ffts_default,
+                    annotation=_LazyType(_make_ffts_type, (), {}),
                 )
             )
             self._sig = self._sig.replace(parameters=new_params)
@@ -168,7 +189,7 @@ class JitWrapper:
                 else:
                     cpp_t = _scalar_cpp_type(arg_type)
                     cpp_args.append(f"{cpp_t} {param.name}")
-                    launch_args.append(param.name)
+                    launch_args.append(_scalar_launch_arg(param.name, arg_type))
 
         wrapper_sig = ", ".join(["uint32_t blockDim", "void *stream"] + cpp_args)
         kernel_call = ", ".join(launch_args)
@@ -255,13 +276,28 @@ class JitWrapper:
         with Context() as ctx, Location.unknown():
             _pto.register_dialect(ctx, load=True)
             meta_map = _materialize_lazy_globals(self._fn)
-            return _resolve_arg_types(self._sig, meta_map)
+            return [str(t) for t in _resolve_arg_types(self._sig, meta_map)]
 
     def _build(self):
         self._output_dir.mkdir(parents=True, exist_ok=True)
         pto_path, cpp_path, caller_path, lib_path = self._artifact_paths()
 
-        ir_module = to_ir_module(self._fn)
+        ir_module = to_ir_module(self._fn, module=self._module)
+        if self._module:
+            entry_meta = get_last_entry_meta() or {}
+            entry_name = entry_meta.get("entry_name")
+            entry_sig = entry_meta.get("entry_sig")
+            entry_arg_types = entry_meta.get("entry_arg_types")
+            if entry_name is None or entry_sig is None or entry_arg_types is None:
+                raise RuntimeError(
+                    f"No `@pto.func` entry function found in module '{self.__name__}'."
+                )
+            self._entry_name = entry_name
+            self._sig = entry_sig
+            self._arg_types = entry_arg_types
+        else:
+            self._arg_types = self._resolve_runtime_arg_types()
+
         pto_path.write_text(f"{ir_module}\n", encoding="utf-8")
 
         ptoas_cmd = ["ptoas"]
@@ -322,6 +358,7 @@ class JitWrapper:
             arg_type = orig_arg_types[idx]
             if _is_ptr_type(arg_type):
                 raise TypeError(f"Missing required pointer argument '{param.name}'.")
+            raise TypeError(f"Missing required scalar argument '{param.name}'.")
 
         converted = []
         for value, arg_type in zip(filled_args, orig_arg_types):

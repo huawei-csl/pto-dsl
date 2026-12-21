@@ -7,10 +7,15 @@ from ..api.scalar import wrap_value
 from ..api.type_def import _LazyType, _materialize
 from ..utils.codegen import get_user_code_loc
 
-
 # For the inner decorators to be clean for the user visible API `pto.func(kernel='cube')`
 # with no reference to module, we need this:
 _CURRENT = None
+_LAST_ENTRY_META = None
+
+
+def get_last_entry_meta():
+    """Return entry metadata captured by the most recent ``to_ir_module(module=True)`` call."""
+    return _LAST_ENTRY_META
 
 
 class _KernelIR:
@@ -62,6 +67,7 @@ def _collect_lazy_globals(fn):
 
     Scans both the function's module globals and its closure variables.
     """
+    fn = inspect.unwrap(fn)
     lazy = {}
 
     # Module-level globals referenced by the function
@@ -169,8 +175,9 @@ def _define(module, ctx, meta_map, fn, *, name=None, entry=False, kernel=None):
     fn_name = name or fn.__name__
     fn_ty = func.FunctionType.get(arg_types, ret_types)
 
-    fn_file = inspect.getsourcefile(fn)
-    fn_line = inspect.getsourcelines(fn)[1]
+    source_fn = inspect.unwrap(fn)
+    fn_file = inspect.getsourcefile(source_fn)
+    fn_line = inspect.getsourcelines(source_fn)[1]
     with InsertionPoint(module.body), Location.file(fn_file, fn_line, 0):
         ir_func = func.FuncOp(fn_name, fn_ty)
 
@@ -271,10 +278,15 @@ def to_ir_module(fn=None, *, module=False):
                 try:
                     fn()
                     # Capture entry metadata before _CURRENT is restored.
+                    entry_arg_types = _CURRENT.get("entry_arg_types")
                     _LAST_ENTRY_META = {
                         "entry_name": _CURRENT.get("entry_name"),
                         "entry_sig": _CURRENT.get("entry_sig"),
-                        "entry_arg_types": _CURRENT.get("entry_arg_types"),
+                        "entry_arg_types": (
+                            [str(t) for t in entry_arg_types]
+                            if entry_arg_types is not None
+                            else None
+                        ),
                     }
                 finally:
                     entry_fn = _CURRENT.get("entry_fn")
